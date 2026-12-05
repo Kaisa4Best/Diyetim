@@ -139,6 +139,30 @@ function toast(m){ const t = $('#toast'); t.textContent = m; t.classList.add('on
 function openModal(h){ $('#sheet').innerHTML = h; $('#modal').classList.add('on'); }
 function closeModal(){ $('#modal').classList.remove('on'); }
 const isNative = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const WEB_URL = 'https://kaisa4best.github.io/Diyetim/';
+const redirectUrl = () => isNative() ? WEB_URL : location.origin + location.pathname;
+
+/* Android APK: Health Connect köprüsü (@capgo/capacitor-health) */
+if(isNative()){
+  const H = window.Capacitor.registerPlugin('Health');
+  window.HealthBridge = {
+    async days(n){
+      const av = await H.isAvailable();
+      if(!av.available) throw new Error('Health Connect bu telefonda yok. Play Store\'dan "Health Connect" uygulamasını kur.');
+      const st = await H.requestAuthorization({read:['steps','calories']});
+      if(!(st.readAuthorized || []).includes('steps')) throw new Error('Adım izni verilmedi');
+      const start = new Date(); start.setHours(0,0,0,0); start.setDate(start.getDate() - (n - 1));
+      const q = async t => {
+        const r = await H.queryAggregated({dataType:t, startDate:start.toISOString(), endDate:new Date().toISOString(), bucket:'day', aggregation:'sum'});
+        const m = {}; (r.samples || []).forEach(x => { const k = ymd(new Date(x.startDate)); m[k] = (m[k] || 0) + (x.value || 0); }); return m;
+      };
+      const st_ = await q('steps'); let kc = {}; try{ kc = await q('calories'); }catch(e){}
+      const out = {};
+      Object.keys(st_).forEach(k => out[k] = {steps: Math.round(st_[k]), kcal: Math.round(kc[k] || 0)});
+      return out;
+    }
+  };
+}
 
 function calc(p, w){
   const age = new Date().getFullYear() - p.birth_year;
@@ -209,6 +233,7 @@ async function afterLogin(){
   S.profile = r.data || null;
   if(S.profile){ S.date = today(); S.tab = 'today'; await Promise.all([loadMeta(), loadDay()]); }
   render();
+  if(S.profile && isNative()) setTimeout(() => syncHealth(true), 1200);
 }
 async function boot(){
   const t0 = Date.now();
@@ -272,7 +297,7 @@ async function doAuth(e){
   e.preventDefault();
   const email = $('#em').value.trim(), pw = $('#pw') ? $('#pw').value : '', m = S.authMode, err = $('#aerr');
   err.textContent = '';
-  const redirect = location.origin + location.pathname;
+  const redirect = redirectUrl();
   if(m === 'signup'){
     const {data, error} = await sb.auth.signUp({email, password: pw, options: {emailRedirectTo: redirect}});
     if(error) return err.textContent = tr(error.message);
@@ -300,7 +325,7 @@ function tr(m){
   return m;
 }
 async function resendMail(){
-  const {error} = await sb.auth.resend({type: 'signup', email: S.pendingEmail, options: {emailRedirectTo: location.origin + location.pathname}});
+  const {error} = await sb.auth.resend({type: 'signup', email: S.pendingEmail, options: {emailRedirectTo: redirectUrl()}});
   toast(error ? tr(error.message) : 'Doğrulama maili tekrar gönderildi');
 }
 function viewRecovery(){
@@ -470,7 +495,7 @@ function vAct(){
   <div class="card"><h3>Son 7 gün (adım)</h3>${barsSvg(S.week, p.step_goal)}</div>
   <div class="card"><h3>Sağlık verisi bağla</h3>
    <p class="mut">Android uygulamasında Health Connect üzerinden (Galaxy Watch, Google Fit, Samsung Health dahil) adım, nabız ve kalori otomatik gelir. Apple Sağlık için dışa aktarılan dosyayı yükleyebilirsin.</p>
-   <button class="btn" onclick="syncHealth()">🔄 Health Connect'ten senkronla</button>
+   <button class="btn" onclick="syncHealth(false)">🔄 Health Connect'ten senkronla</button>
    <label style="margin-top:14px">Apple Sağlık dışa aktarımı (export.xml)</label>
    <input type="file" id="axml" accept=".xml,text/xml" onchange="importApple(this.files[0])">
    <p class="mut">iPhone: Sağlık → profil resmi → Tüm Sağlık Verilerini Dışa Aktar → zip'i Dosyalar'da aç → export.xml'i seç. Son 30 gün alınır.</p></div>
@@ -481,15 +506,20 @@ function vAct(){
    <div style="margin-top:12px"><button class="btn o">Kaydet</button></div></form></div>`;
 }
 function saveAct(e){ e.preventDefault(); saveDaily({steps: parseInt($('#as').value)||0, active_min: parseInt($('#am').value)||0, burned_kcal: parseInt($('#ak').value)||0, source:'manual'}); toast('Kaydedildi'); }
-/* Android uygulamasında window.HealthBridge.today() -> {steps, activeMin, kcal} sağlar (APK adımında eklenecek) */
-async function syncHealth(){
-  if(!isNative() || !window.HealthBridge) return toast('Otomatik senkron Android uygulamasında (APK) çalışır. Şimdilik elle gir veya Apple dosyası yükle.');
+async function syncHealth(silent){
+  if(!isNative() || !window.HealthBridge){ if(!silent) toast('Otomatik senkron Android uygulamasında (APK) çalışır. Şimdilik elle gir veya Apple dosyası yükle.'); return; }
   try{
-    const r = await window.HealthBridge.today();
-    S.date = today();
-    await saveDaily({steps: r.steps||0, active_min: r.activeMin||0, burned_kcal: Math.round(r.kcal||0), source:'health_connect'});
-    toast('Senkronlandı ✅');
-  }catch(err){ toast('Senkron başarısız: ' + (err.message || err)); }
+    const days = await window.HealthBridge.days(7), ds = Object.keys(days);
+    if(!ds.length){ if(!silent) toast('Health Connect\'te adım verisi bulunamadı'); return; }
+    const old = await sb.from('diyet_daily').select('*').eq('user_id', S.user.id).in('day', ds);
+    const om = {}; (old.data || []).forEach(r => om[r.day] = r);
+    const rows = ds.map(d => ({user_id:S.user.id, day:d, water_ml:om[d]?.water_ml||0, active_min:om[d]?.active_min||0, tasks:om[d]?.tasks||{},
+      steps:days[d].steps, burned_kcal:days[d].kcal, source:'health_connect'}));
+    const {error} = await sb.from('diyet_daily').upsert(rows);
+    if(error) throw error;
+    await loadDay(); await loadWeek(); render();
+    if(!silent) toast('Senkronlandı ✅');
+  }catch(err){ if(!silent) toast('Senkron başarısız: ' + (err.message || err)); }
 }
 async function importApple(file){
   if(!file) return;
