@@ -575,7 +575,7 @@ function vMe(){
 async function aiCall(payload){
   const {data} = await sb.auth.getSession();
   if(!data.session) throw new Error('Oturum süresi doldu, tekrar giriş yap');
-  const r = await fetch(SUPABASE_URL + '/functions/v1/diyet-ai', {method:'POST',
+  const r = await fetch(SUPABASE_URL + '/functions/v1/super-function', {method:'POST',
     headers:{'Content-Type':'application/json','Authorization':'Bearer ' + data.session.access_token,'apikey':SUPABASE_KEY},
     body: JSON.stringify(payload)});
   let j = {}; try{ j = await r.json(); }catch(e){}
