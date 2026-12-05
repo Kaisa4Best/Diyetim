@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="tr" translate="no">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#16a34a">
+<meta name="google" content="notranslate">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Diyetim</title>
@@ -55,6 +56,11 @@ nav button span{font-size:22px;line-height:1}nav button.on{color:var(--ac)}
 .err{color:var(--wr);font-size:14px;margin-top:10px}
 .big{font-size:28px;font-weight:700}
 .dn{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.dn button{background:var(--card);border:1px solid var(--br);color:var(--tx);width:40px;height:40px;border-radius:12px;font-size:18px;cursor:pointer}
+.bub{max-width:88%;padding:10px 13px;border-radius:16px;margin:0 0 8px;word-wrap:break-word}
+.bub.me{background:var(--ac);color:#fff;margin-left:auto;border-bottom-right-radius:4px}
+.bub.ai{background:var(--card);border:1px solid var(--br);border-bottom-left-radius:4px}
+.cbar{position:sticky;bottom:calc(74px + env(safe-area-inset-bottom));background:var(--bg);padding:8px 0}
+.pbtn{display:block;text-align:center;background:var(--acs);color:var(--ac2);font-weight:600;padding:11px;border-radius:14px;cursor:pointer;font-size:15px}
 </style>
 </head>
 <body>
@@ -83,6 +89,7 @@ nav button span{font-size:22px;line-height:1}nav button.on{color:var(--ac)}
 <nav id="nav" hidden>
   <button data-t="today" onclick="setTab('today')"><span>🏠</span>Bugün</button>
   <button data-t="food" onclick="setTab('food')"><span>🍽️</span>Yemek</button>
+  <button data-t="coach" onclick="setTab('coach')"><span>🤖</span>Koç</button>
   <button data-t="act" onclick="setTab('act')"><span>👟</span>Aktivite</button>
   <button data-t="goal" onclick="setTab('goal')"><span>🎯</span>Hedef</button>
   <button data-t="me" onclick="setTab('me')"><span>👤</span>Profil</button>
@@ -124,7 +131,7 @@ const FOODS = [
 ];
 
 const S = {user:null, profile:null, tab:'today', date:today(), meals:[], daily:null, weights:[], week:[], streakDays:new Set(),
-           authMode:'login', pendingEmail:'', recovery:false, editProfile:false};
+           authMode:'login', pendingEmail:'', recovery:false, editProfile:false, chat:[]};
 
 /* ---------- yardımcılar ---------- */
 let tt;
@@ -229,12 +236,12 @@ function render(){
   if(S.recovery) return viewRecovery();
   if(!S.user) return viewAuth();
   if(!S.profile || S.editProfile) return viewProfileForm();
-  ({today: vToday, food: vFood, act: vAct, goal: vGoal, me: vMe})[S.tab]();
+  ({today: vToday, food: vFood, coach: vCoach, act: vAct, goal: vGoal, me: vMe})[S.tab]();
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === S.tab));
 }
 async function setTab(t){
   S.tab = t; S.editProfile = false;
-  if(t === 'today') S.date = today();
+  if(t === 'today' || t === 'coach') S.date = today();
   await loadDay(); render(); scrollTo(0, 0);
 }
 async function setDate(d){ S.date = d; await loadDay(); render(); }
@@ -412,6 +419,8 @@ function vFood(){
 }
 function mealForm(slot){
   openModal(`<h3>${SLOTS.find(x => x[0]===slot)[1]} ekle</h3>
+  <div class="g g2" style="margin-top:10px"><label class="pbtn" style="margin:0">📷 Fotoğraf çek<input type="file" accept="image/*" capture="environment" hidden onchange="photoMeal(this.files[0],'${slot}')"></label>
+  <label class="pbtn" style="margin:0">🖼️ Galeriden seç<input type="file" accept="image/*" hidden onchange="photoMeal(this.files[0],'${slot}')"></label></div>
   <label>Yiyecek ara</label><input id="mq" placeholder="örn. yumurta, pilav..." oninput="foodSug()" autocomplete="off">
   <div class="sug" id="msug"></div>
   <form onsubmit="saveMeal(event,'${slot}')">
@@ -560,6 +569,86 @@ function vMe(){
   <div class="card"><button class="btn d" onclick="logout()">Çıkış yap</button></div>
   <p class="mut c">Besin değerleri yaklaşıktır. Bu uygulama tıbbi tavsiye yerine geçmez.</p>
   <p class="mut c">Powered by Kaisa4Best</p>`;
+}
+
+/* ---------- AI: fotoğraf + koç ---------- */
+async function aiCall(payload){
+  const {data} = await sb.auth.getSession();
+  if(!data.session) throw new Error('Oturum süresi doldu, tekrar giriş yap');
+  const r = await fetch(SUPABASE_URL + '/functions/v1/diyet-ai', {method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer ' + data.session.access_token,'apikey':SUPABASE_KEY},
+    body: JSON.stringify(payload)});
+  let j = {}; try{ j = await r.json(); }catch(e){}
+  if(r.status === 429) throw new Error('Bugünkü AI hakkın doldu, yarın yenilenir.');
+  if(r.status === 401) throw new Error('Oturum süresi doldu, tekrar giriş yap');
+  if(!r.ok) throw new Error('AI şu an yanıt vermiyor, biraz sonra tekrar dene.');
+  return j;
+}
+function resizeImg(file, max){
+  max = max || 1024;
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      res(c.toDataURL('image/jpeg', 0.8).split(',')[1]);
+    };
+    img.onerror = () => rej(new Error('Fotoğraf okunamadı'));
+    img.src = u;
+  });
+}
+async function photoMeal(file, slot){
+  if(!file) return;
+  openModal('<div class="c" style="padding:30px 0"><div class="big">🔍</div><p>Yemeğin analiz ediliyor...</p></div>');
+  try{
+    const b64 = await resizeImg(file);
+    const r = await aiCall({action:'photo', image:b64});
+    if(!(r.foods || []).length){ closeModal(); return toast('Fotoğrafta yiyecek bulamadım, daha net çekmeyi dene'); }
+    window._ph = {slot, foods:r.foods, left:r.left};
+    renderPhoto();
+  }catch(e){ closeModal(); toast(e.message || 'Hata'); }
+}
+function renderPhoto(){
+  const f = window._ph.foods;
+  openModal(`<h3>Tahmini sonuç</h3><p class="mut">Yapay zekâ tahminidir, değerler yaklaşıktır. Gerekirse kaloriyi düzelt.</p>
+  ${f.map((x, i) => `<div class="item"><label style="margin:0;display:flex;gap:10px;align-items:center;flex:1;color:var(--tx);font-size:15px"><input type="checkbox" style="width:auto" id="pc${i}" checked><span>${esc(x.name)}<div class="mut">~${x.grams} g · P${x.protein} K${x.carb} Y${x.fat}</div></span></label><input id="pk${i}" type="number" inputmode="numeric" value="${x.kcal}" style="width:84px"></div>`).join('')}
+  <button class="btn" style="margin-top:14px" onclick="savePhoto()">Seçilenleri ekle</button><p class="mut c">Bugün kalan fotoğraf hakkı: ${window._ph.left}</p>`);
+}
+async function savePhoto(){
+  const {slot, foods} = window._ph, rows = [];
+  foods.forEach((x, i) => {
+    if(!$('#pc' + i).checked) return;
+    const k = Math.round(num($('#pk' + i).value)), r = x.kcal > 0 ? k / x.kcal : 1;
+    rows.push({user_id:S.user.id, day:S.date, slot, name:x.name, kcal:k, protein:+(x.protein*r).toFixed(1), carb:+(x.carb*r).toFixed(1), fat:+(x.fat*r).toFixed(1)});
+  });
+  if(!rows.length) return closeModal();
+  const {error} = await sb.from('diyet_meals').insert(rows);
+  if(error) return toast('Kaydedilemedi: ' + error.message);
+  S.streakDays.add(S.date); closeModal(); await loadDay(); render(); toast(rows.length + ' yiyecek eklendi');
+}
+
+try{ S.chat = JSON.parse(localStorage.getItem('diyet_chat') || '[]'); }catch(e){ S.chat = []; }
+const fmt = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+function vCoach(){
+  const hint = `<div class="card mut">Örnek sorular:<br>• Akşam için 400 kcal altı ne yiyebilirim?<br>• Evde karın antrenmanı öner<br>• Protein ihtiyacım ne kadar?<br><br>Sadece spor, diyet ve beslenme konularını yanıtlarım. Tıbbi tavsiye vermem.</div>`;
+  $('#app').innerHTML = `<h2 style="margin-bottom:12px">Koç 🤖</h2><div id="chat">${S.chat.length ? S.chat.map(m => `<div class="bub ${m.role === 'user' ? 'me' : 'ai'}">${fmt(m.text)}</div>`).join('') : hint}</div>
+  <form class="cbar row" onsubmit="sendChat(event)"><input id="cq" placeholder="Bir şey sor..." autocomplete="off" maxlength="500"><button class="btn s">Gönder</button></form>`;
+  window.scrollTo(0, document.body.scrollHeight);
+}
+async function sendChat(e){
+  e.preventDefault();
+  const inp = $('#cq'), t = inp.value.trim(); if(!t) return;
+  S.chat.push({role:'user', text:t}); S.chat = S.chat.slice(-30); vCoach();
+  const box = $('#chat'); box.insertAdjacentHTML('beforeend', '<div class="bub ai mut" id="typing">Yazıyor...</div>'); window.scrollTo(0, document.body.scrollHeight);
+  const s = sums(), ctx = {sex:S.profile.sex, weight:curKg(), goal:+S.profile.goal_kg, kcal_goal:S.profile.kcal_goal, eaten:s.k, steps:S.daily.steps || 0};
+  try{
+    const r = await aiCall({action:'chat', ctx, messages: S.chat.slice(-10).map(m => ({role:m.role, text:m.text}))});
+    S.chat.push({role:'model', text:r.reply || '...'});
+  }catch(err){ S.chat.push({role:'model', text:'⚠️ ' + (err.message || 'Hata')}); }
+  S.chat = S.chat.slice(-30);
+  try{ localStorage.setItem('diyet_chat', JSON.stringify(S.chat)); }catch(e){}
+  if(S.tab === 'coach') vCoach();
 }
 
 boot();
