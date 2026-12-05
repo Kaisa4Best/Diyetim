@@ -85,6 +85,8 @@ nav button span{font-size:22px;line-height:1}nav button.on{color:var(--ac)}
   <div class="pw">Powered by Kaisa4Best</div>
 </div>
 
+<script>setTimeout(function(){var s=document.getElementById('splash');if(s){s.classList.add('out');setTimeout(function(){s.remove()},600)}},3500)</script>
+
 <div id="app"></div>
 <nav id="nav" hidden>
   <button data-t="today" onclick="setTab('today')"><span>🏠</span>Bugün</button>
@@ -98,10 +100,10 @@ nav button span{font-size:22px;line-height:1}nav button.on{color:var(--ac)}
 <div id="toast"></div>
 
 <script>
-/* hata olursa açılış ekranında göster (teşhis için) */
-function showBootErr(m){ try{ const p = document.querySelector('#splash p'); if(p){ p.style.cssText = 'padding:0 24px;text-align:center;font-size:12px;opacity:1'; p.textContent = 'Hata: ' + m; } }catch(e){} }
-window.addEventListener('error', e => showBootErr(e.message || e));
-window.addEventListener('unhandledrejection', e => showBootErr((e.reason && e.reason.message) || e.reason));
+/* hata olursa göster (teşhis için) */
+function showBootErr(m){ try{ var a = document.getElementById('app'); if(a) a.insertAdjacentHTML('afterbegin', '<div class="card err">Hata: ' + String(m).replace(/</g,'&lt;') + '</div>'); }catch(e){} }
+window.addEventListener('error', function(e){ showBootErr(e.message || e); });
+window.addEventListener('unhandledrejection', function(e){ showBootErr((e.reason && e.reason.message) || e.reason); });
 
 /* ====== AYARLAR: Supabase > Project Settings > API ====== */
 const SUPABASE_URL = 'https://tbidigupcvkvzxygbzex.supabase.co';
@@ -109,7 +111,7 @@ const SUPABASE_KEY = 'sb_publishable_Z_vNX-F_g1NDCBSON3MaTg_XPx7n8Am';
 /* ======================================================= */
 
 const CONFIGURED = !SUPABASE_URL.startsWith('BURAYA') && !SUPABASE_KEY.startsWith('BURAYA');
-const sb = CONFIGURED ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+const sb = (CONFIGURED && typeof supabase !== 'undefined') ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -174,7 +176,7 @@ function calc(p, w){
   const bmr = 10 * w + 6.25 * p.height_cm - 5 * age + (p.sex === 'm' ? 5 : -161);
   const tdee = bmr * p.activity;
   const diff = p.goal_kg < w ? -1 : p.goal_kg > w ? 1 : 0;
-  const delta = diff * (p.pace || 0.5) * 7700 / 7;
+  const delta = diff * (p.pace || 0) * 7700 / 7;
   const floor = p.sex === 'm' ? 1500 : 1200;
   return {bmr: Math.round(bmr), tdee: Math.round(tdee), target: Math.max(floor, Math.round(tdee + delta))};
 }
@@ -244,7 +246,7 @@ async function boot(){
   const hideSplash = () => { const sp = $('#splash'); if(sp){ sp.classList.add('out'); setTimeout(() => sp.remove(), 600); } };
   setTimeout(hideSplash, 2100);
   try{
-    if(CONFIGURED){
+    if(CONFIGURED && sb){
       sb.auth.onAuthStateChange((ev, session) => {
         if(ev === 'PASSWORD_RECOVERY'){ S.recovery = true; S.user = session?.user || null; render(); return; }
         if(ev === 'SIGNED_OUT'){ S.user = null; S.profile = null; render(); return; }
@@ -254,4 +256,444 @@ async function boot(){
           setTimeout(afterLogin, 0);
         }
       });
-      const r = await Promise.r
+      const r = await Promise.race([sb.auth.getSession(), new Promise(res => setTimeout(() => res({data:{session:null}}), 4000))]);
+      if(!r.data.session) render();
+    } else {
+      render();
+      if(CONFIGURED && !sb) showBootErr('Supabase kütüphanesi yüklenemedi (internet veya engel). Sayfayı yenile.');
+    }
+  }catch(e){ render(); toast('Başlatma hatası: ' + (e.message || e)); }
+  setInterval(() => { if(S.user && S.profile && S.tab === 'today' && S.date !== today()){ S.date = today(); loadDay().then(() => { loadMeta().then(render); }); } }, 60000);
+}
+
+function render(){
+  $('#nav').hidden = !(S.user && S.profile && !S.recovery);
+  if(!CONFIGURED) return $('#app').innerHTML = `<div class="card"><h2>Kurulum gerekli</h2><p class="mut">index.html içindeki SUPABASE_URL ve SUPABASE_KEY alanlarını doldur.</p></div>`;
+  if(S.recovery) return viewRecovery();
+  if(!S.user) return viewAuth();
+  if(!S.profile || S.editProfile) return viewProfileForm();
+  ({today: vToday, food: vFood, coach: vCoach, act: vAct, goal: vGoal, me: vMe})[S.tab]();
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === S.tab));
+}
+async function setTab(t){
+  S.tab = t; S.editProfile = false;
+  if(t === 'today' || t === 'coach') S.date = today();
+  await loadDay(); render(); scrollTo(0, 0);
+}
+async function setDate(d){ S.date = d; await loadDay(); render(); }
+
+/* ---------- giriş / kayıt / e-posta doğrulama ---------- */
+function logoMini(){ return `<svg width="64" height="64" viewBox="0 0 120 120"><rect x="6" y="6" width="108" height="108" rx="30" fill="#16a34a"/><circle cx="60" cy="64" r="34" fill="none" stroke="#7bd89e" stroke-width="9"/><path d="M60 30 A34 34 0 1 1 28 76" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round"/><path d="M60 78 C44 72 42 52 62 42 C64 58 74 64 60 78 Z" fill="#fff"/></svg>`; }
+function viewAuth(){
+  const m = S.authMode;
+  if(m === 'verify'){
+    return $('#app').innerHTML = `<div class="hero">${logoMini()}<h2 style="margin-top:14px">E-postanı doğrula</h2></div>
+    <div class="card c"><p style="margin:0 0 6px">Doğrulama bağlantısını şu adrese gönderdik:</p><b>${esc(S.pendingEmail)}</b>
+    <p class="mut">Gelen kutunu (ve spam klasörünü) kontrol et, bağlantıya dokun. Hesabın otomatik açılacak.</p>
+    <button class="btn" onclick="resendMail()">Maili tekrar gönder</button>
+    <button class="link" onclick="S.authMode='login';render()">← Girişe dön</button></div>`;
+  }
+  const title = m === 'signup' ? 'Hesap oluştur' : m === 'reset' ? 'Şifreni sıfırla' : 'Giriş yap';
+  $('#app').innerHTML = `<div class="hero">${logoMini()}<h2 style="margin-top:14px">Diyetim</h2><div class="mut">${title}</div></div>
+  <form class="card" onsubmit="doAuth(event)">
+    <label>E-posta</label><input id="em" type="email" autocomplete="email" required>
+    ${m !== 'reset' ? `<label>Şifre ${m==='signup'?'(en az 8 karakter)':''}</label><input id="pw" type="password" autocomplete="${m==='signup'?'new-password':'current-password'}" minlength="8" required>` : ''}
+    <div id="aerr" class="err"></div>
+    <div style="margin-top:14px"><button class="btn">${m==='signup'?'Kayıt ol':m==='reset'?'Sıfırlama bağlantısı gönder':'Giriş yap'}</button></div>
+    <div class="c" style="margin-top:8px">
+      ${m==='login' ? `<button type="button" class="link" onclick="S.authMode='signup';render()">Hesabın yok mu? Kayıt ol</button><br><button type="button" class="link" onclick="S.authMode='reset';render()">Şifremi unuttum</button>` : `<button type="button" class="link" onclick="S.authMode='login';render()">← Girişe dön</button>`}
+    </div></form>`;
+}
+async function doAuth(e){
+  e.preventDefault();
+  if(!sb) return;
+  const email = $('#em').value.trim(), pw = $('#pw') ? $('#pw').value : '', m = S.authMode, err = $('#aerr');
+  err.textContent = '';
+  const redirect = redirectUrl();
+  if(m === 'signup'){
+    const {data, error} = await sb.auth.signUp({email, password: pw, options: {emailRedirectTo: redirect}});
+    if(error) return err.textContent = tr(error.message);
+    S.pendingEmail = email;
+    if(data.session) return;
+    if(data.user && data.user.identities && data.user.identities.length === 0) return err.textContent = 'Bu e-posta zaten kayıtlı. Giriş yapmayı dene.';
+    S.authMode = 'verify'; render();
+  } else if(m === 'reset'){
+    const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo: redirect});
+    if(error) return err.textContent = tr(error.message);
+    toast('Sıfırlama bağlantısı e-postana gönderildi'); S.authMode = 'login'; render();
+  } else {
+    const {error} = await sb.auth.signInWithPassword({email, password: pw});
+    if(error){
+      if(/not confirmed/i.test(error.message)){ S.pendingEmail = email; S.authMode = 'verify'; return render(); }
+      err.textContent = tr(error.message);
+    }
+  }
+}
+function tr(m){
+  if(/invalid login/i.test(m)) return 'E-posta veya şifre hatalı.';
+  if(/already registered/i.test(m)) return 'Bu e-posta zaten kayıtlı.';
+  if(/rate limit|too many/i.test(m)) return 'Çok fazla deneme. Biraz bekleyip tekrar dene.';
+  if(/password/i.test(m)) return 'Şifre en az 8 karakter olmalı.';
+  return m;
+}
+async function resendMail(){
+  const {error} = await sb.auth.resend({type: 'signup', email: S.pendingEmail, options: {emailRedirectTo: redirectUrl()}});
+  toast(error ? tr(error.message) : 'Doğrulama maili tekrar gönderildi');
+}
+function viewRecovery(){
+  $('#nav').hidden = true;
+  $('#app').innerHTML = `<div class="hero">${logoMini()}<h2 style="margin-top:14px">Yeni şifre belirle</h2></div>
+  <form class="card" onsubmit="doRecover(event)"><label>Yeni şifre</label><input id="np" type="password" minlength="8" required autocomplete="new-password">
+  <div id="aerr" class="err"></div><div style="margin-top:14px"><button class="btn">Kaydet</button></div></form>`;
+}
+async function doRecover(e){
+  e.preventDefault();
+  const {error} = await sb.auth.updateUser({password: $('#np').value});
+  if(error) return $('#aerr').textContent = tr(error.message);
+  S.recovery = false; toast('Şifren güncellendi'); history.replaceState(null, '', location.pathname);
+  if(S.user) afterLogin(); else render();
+}
+async function logout(){ await sb.auth.signOut(); S.user = null; S.profile = null; S.authMode = 'login'; render(); }
+
+/* ---------- profil / hedef formu ---------- */
+function viewProfileForm(){
+  const p = S.profile || {}, edit = !!S.profile;
+  const w = edit ? curKg() : '';
+  $('#nav').hidden = !edit;
+  $('#app').innerHTML = `<div class="hero" style="padding-top:8px"><h2>${edit ? 'Hedeflerini düzenle' : 'Seni tanıyalım'}</h2><div class="mut c">Günlük kalori hedefini buna göre hesaplıyoruz</div></div>
+  <form class="card" onsubmit="saveProfile(event)">
+   <div class="g g2"><div><label>Cinsiyet</label><select id="pf_sex"><option value="f" ${p.sex==='f'?'selected':''}>Kadın</option><option value="m" ${p.sex==='m'?'selected':''}>Erkek</option></select></div>
+   <div><label>Doğum yılı</label><input id="pf_by" type="number" inputmode="numeric" min="1930" max="${new Date().getFullYear()-14}" value="${p.birth_year||''}" required></div></div>
+   <div class="g g2"><div><label>Boy (cm)</label><input id="pf_h" type="number" inputmode="decimal" value="${p.height_cm||''}" required></div>
+   <div><label>Şu anki kilo (kg)</label><input id="pf_w" type="number" step="0.1" inputmode="decimal" value="${w}" required></div></div>
+   <div class="g g2"><div><label>Hedef kilo (kg)</label><input id="pf_g" type="number" step="0.1" inputmode="decimal" value="${p.goal_kg||''}" required></div>
+   <div><label>Haftalık tempo</label><select id="pf_pace">${[[0.25,'Yavaş (0,25 kg)'],[0.5,'Dengeli (0,5 kg)'],[0.75,'Hızlı (0,75 kg)']].map(a=>`<option value="${a[0]}" ${(p.pace||0.5)==a[0]?'selected':''}>${a[1]}</option>`).join('')}</select></div></div>
+   <label>Aktivite seviyesi</label><select id="pf_act">${[[1.2,'Hareketsiz (masa başı)'],[1.375,'Hafif aktif (haftada 1-3 gün spor)'],[1.55,'Orta aktif (haftada 3-5 gün)'],[1.725,'Çok aktif (neredeyse her gün)']].map(a=>`<option value="${a[0]}" ${(p.activity||1.375)==a[0]?'selected':''}>${a[1]}</option>`).join('')}</select>
+   <div class="g g2"><div><label>Günlük adım hedefi</label><input id="pf_st" type="number" inputmode="numeric" value="${p.step_goal||8000}"></div>
+   <div><label>Günlük su hedefi (ml)</label><input id="pf_wa" type="number" inputmode="numeric" value="${p.water_goal||2500}"></div></div>
+   ${edit ? `<label>Günlük kalori hedefi (boş bırakırsan otomatik)</label><input id="pf_k" type="number" inputmode="numeric" placeholder="${p.kcal_goal}">` : ''}
+   <div id="aerr" class="err"></div>
+   <div style="margin-top:14px"><button class="btn">${edit ? 'Kaydet' : 'Başla'}</button></div>
+   ${edit ? `<button type="button" class="link" style="width:100%" onclick="S.editProfile=false;render()">Vazgeç</button>` : ''}
+  </form>
+  <p class="mut c">Bu uygulama genel bilgi amaçlıdır, tıbbi tavsiye değildir. Sağlık sorunun varsa diyete başlamadan doktoruna danış.</p>`;
+}
+async function saveProfile(e){
+  e.preventDefault();
+  const first = !S.profile, err = $('#aerr');
+  const p = {id: S.user.id, sex: $('#pf_sex').value, birth_year: parseInt($('#pf_by').value), height_cm: num($('#pf_h').value),
+    goal_kg: num($('#pf_g').value), pace: num($('#pf_pace').value), activity: num($('#pf_act').value),
+    step_goal: parseInt($('#pf_st').value) || 8000, water_goal: parseInt($('#pf_wa').value) || 2500};
+  const w = num($('#pf_w').value);
+  if(w < 30 || w > 300 || p.height_cm < 120 || p.height_cm > 230) return err.textContent = 'Boy veya kilo değerini kontrol et.';
+  const gbmi = p.goal_kg / Math.pow(p.height_cm / 100, 2);
+  if(gbmi < 18.5) return err.textContent = 'Hedef kilon sağlıklı aralığın (VKİ 18,5) altında kalıyor. Biraz daha yüksek bir hedef seç.';
+  p.start_kg = first ? w : S.profile.start_kg;
+  const auto = calc(p, w).target;
+  const custom = $('#pf_k') ? parseInt($('#pf_k').value) : 0;
+  const floor = p.sex === 'm' ? 1500 : 1200;
+  p.kcal_goal = custom ? Math.max(floor, custom) : auto;
+  if(custom && custom < floor) toast(`Güvenlik için en düşük hedef ${floor} kcal olarak ayarlandı`);
+  const {error} = await sb.from('diyet_profiles').upsert(p);
+  if(error) return err.textContent = error.message;
+  if(first || w !== curKg()) await sb.from('diyet_weights').upsert({user_id: S.user.id, day: today(), kg: w});
+  S.profile = {...(S.profile || {}), ...p}; S.editProfile = false;
+  await loadMeta(); await loadDay(); S.tab = 'today'; S.date = today(); render();
+}
+
+/* ---------- BUGÜN ---------- */
+function ringSvg(frac, color){
+  const r = 70, c = 2 * Math.PI * r, f = Math.max(0, Math.min(1, frac));
+  return `<svg width="170" height="170" viewBox="0 0 170 170"><circle cx="85" cy="85" r="${r}" fill="none" stroke="var(--br)" stroke-width="14"/><circle cx="85" cy="85" r="${r}" fill="none" stroke="${color}" stroke-width="14" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c*(1-f)}"/></svg>`;
+}
+function missions(){
+  const d = S.daily, s = sums(), p = S.profile, budget = p.kcal_goal + (d.burned_kcal || 0);
+  const slots = new Set(S.meals.map(m => m.slot)).size;
+  const wToday = S.weights.some(w => w.day === S.date);
+  return [
+    {id:'water', n:`Su hedefi (${(p.water_goal/1000).toFixed(1).replace('.',',')} L)`, ok: d.water_ml >= p.water_goal, auto:true},
+    {id:'steps', n:`${p.step_goal.toLocaleString('tr-TR')} adım`, ok: d.steps >= p.step_goal, auto:true},
+    {id:'meals', n:'En az 3 öğünü kaydet', ok: slots >= 3, auto:true},
+    {id:'kcal', n:'Kalori hedefini aşma', ok: s.k > 0 && s.k <= budget, auto:true},
+    {id:'weigh', n:'Bugün tartıl', ok: wToday, auto:true},
+    {id:'sugar', n:'Şekerli içecek içmedim', ok: !!d.tasks.sugar, auto:false},
+    {id:'walk', n:'Yemekten sonra 10 dk yürüdüm', ok: !!d.tasks.walk, auto:false}
+  ];
+}
+function toggleTask(id){ const t = {...S.daily.tasks, [id]: !S.daily.tasks[id]}; saveDaily({tasks: t}); }
+function vToday(){
+  const p = S.profile, d = S.daily, s = sums(), mg = macroGoals();
+  const budget = p.kcal_goal + (d.burned_kcal || 0), left = Math.round(budget - s.k), over = left < 0;
+  const ms = missions(), done = ms.filter(x => x.ok).length, st = streak();
+  const bar = (n, v, g, c) => `<div><div class="row sp mut"><span>${n}</span><span>${Math.round(v)} / ${g} g</span></div><div class="bar"><i style="width:${Math.min(100, v/g*100)}%;background:${c}"></i></div></div>`;
+  $('#app').innerHTML = `
+  <div class="row sp" style="margin-bottom:12px"><div><h2>Merhaba 👋</h2><div class="mut">${fmtDate(S.date)}</div></div><span class="chip">🔥 ${st} gün seri</span></div>
+  <div class="card c"><div class="ring">${ringSvg(s.k / budget, over ? 'var(--wr)' : 'var(--ac)')}<div class="t"><b style="color:${over?'var(--wr)':'inherit'}">${Math.abs(left)}</b><span class="mut">kcal ${over ? 'fazla' : 'kaldı'}</span></div></div>
+   <div class="row sp mut" style="margin-top:12px"><span>Yenen<br><b style="color:var(--tx)">${s.k}</b></span><span>Hedef<br><b style="color:var(--tx)">${p.kcal_goal}</b></span><span>Yakılan<br><b style="color:var(--tx)">${d.burned_kcal||0}</b></span></div></div>
+  <div class="card g">${bar('Protein', s.p, mg.P, 'var(--wa)')}${bar('Karbonhidrat', s.c, mg.C, 'var(--am)')}${bar('Yağ', s.f, mg.F, 'var(--wr)')}</div>
+  <div class="card"><div class="row sp"><h3>💧 Su</h3><span class="mut">${d.water_ml} / ${p.water_goal} ml</span></div><div class="bar"><i style="width:${Math.min(100,d.water_ml/p.water_goal*100)}%;background:var(--wa)"></i></div>
+   <div class="row" style="margin-top:12px"><button class="btn o s" onclick="addWater(200)">+200</button><button class="btn o s" onclick="addWater(330)">+330</button><button class="btn o s" onclick="addWater(500)">+500</button><button class="btn d s" onclick="addWater(-200)">−</button></div></div>
+  <div class="card"><div class="row sp"><h3>👟 Adım</h3><span class="mut">${(d.steps||0).toLocaleString('tr-TR')} / ${p.step_goal.toLocaleString('tr-TR')}</span></div><div class="bar"><i style="width:${Math.min(100,(d.steps||0)/p.step_goal*100)}%"></i></div></div>
+  <div class="card"><div class="row sp"><h3>Günlük görevler</h3><span class="chip">${done}/${ms.length}</span></div><div class="mut" style="margin-bottom:4px">Her gün gece yarısı yenilenir</div>
+   ${ms.map(t => `<div class="task ${t.ok?'ok':''}" ${t.auto?'':`onclick="toggleTask('${t.id}')" style="cursor:pointer"`}><div class="ck">${t.ok?'✓':''}</div><div class="nm">${t.n}</div></div>`).join('')}</div>`;
+}
+function addWater(ml){ saveDaily({water_ml: Math.max(0, (S.daily.water_ml || 0) + ml)}); }
+
+/* ---------- YEMEK ---------- */
+function dateNav(){
+  const isT = S.date === today();
+  return `<div class="dn"><button onclick="setDate('${addDays(S.date,-1)}')">‹</button><div class="c"><b>${isT?'Bugün':fmtDate(S.date)}</b>${isT?`<div class="mut">${fmtDate(S.date)}</div>`:''}</div><button onclick="setDate('${addDays(S.date,1)}')" ${isT?'disabled style="opacity:.3"':''}>›</button></div>`;
+}
+function vFood(){
+  const s = sums(), p = S.profile;
+  $('#app').innerHTML = dateNav() + `<div class="card row sp"><div><div class="mut">Toplam</div><div class="big">${s.k} <span class="mut" style="font-size:14px">/ ${p.kcal_goal + (S.daily.burned_kcal||0)} kcal</span></div></div><div class="mut" style="text-align:right">P ${Math.round(s.p)} · K ${Math.round(s.c)} · Y ${Math.round(s.f)}</div></div>` +
+  SLOTS.map(([id, n, ic]) => {
+    const items = S.meals.filter(m => m.slot === id), k = items.reduce((a, m) => a + (m.kcal||0), 0);
+    return `<div class="card"><div class="row sp"><h3>${ic} ${n}</h3><span class="mut">${k} kcal</span></div>
+    ${items.map(m => `<div class="item"><div><div>${esc(m.name)}</div><div class="mut">${m.kcal} kcal · P${Math.round(m.protein)} K${Math.round(m.carb)} Y${Math.round(m.fat)}</div></div><button class="x" onclick="delMeal('${m.id}')">✕</button></div>`).join('')}
+    <button class="btn o s" style="margin-top:10px" onclick="mealForm('${id}')">+ Ekle</button></div>`;
+  }).join('');
+}
+function mealForm(slot){
+  openModal(`<h3>${SLOTS.find(x => x[0]===slot)[1]} ekle</h3>
+  <div class="g g2" style="margin-top:10px"><label class="pbtn" style="margin:0">📷 Fotoğraf çek<input type="file" accept="image/*" capture="environment" hidden onchange="photoMeal(this.files[0],'${slot}')"></label>
+  <label class="pbtn" style="margin:0">🖼️ Galeriden seç<input type="file" accept="image/*" hidden onchange="photoMeal(this.files[0],'${slot}')"></label></div>
+  <label>Yiyecek ara</label><input id="mq" placeholder="örn. yumurta, pilav..." oninput="foodSug()" autocomplete="off">
+  <div class="sug" id="msug"></div>
+  <form onsubmit="saveMeal(event,'${slot}')">
+   <label>Ad</label><input id="mn" required>
+   <div class="g g2"><div><label>Kalori (kcal)</label><input id="mk" type="number" inputmode="decimal" required></div><div><label>Porsiyon (x)</label><input id="mx" type="number" step="0.25" value="1" inputmode="decimal" oninput="foodScale()"></div></div>
+   <div class="g g3"><div><label>Protein g</label><input id="mp" type="number" step="0.1" inputmode="decimal"></div><div><label>Karb. g</label><input id="mc" type="number" step="0.1" inputmode="decimal"></div><div><label>Yağ g</label><input id="mf" type="number" step="0.1" inputmode="decimal"></div></div>
+   <div style="margin-top:14px"><button class="btn">Kaydet</button></div></form>`);
+  window._base = null; foodSug();
+}
+function foodSug(){
+  const q = ($('#mq').value || '').toLowerCase().trim();
+  const list = (q ? FOODS.filter(f => f[0].toLowerCase().includes(q)) : FOODS.slice(0, 8)).slice(0, 8);
+  $('#msug').innerHTML = list.map(f => `<button type="button" onclick='pickFood(${JSON.stringify(f)})'>${esc(f[0])}</button>`).join('') || '<span class="mut">Bulunamadı, elle gir</span>';
+}
+function pickFood(f){ window._base = f; $('#mn').value = f[0].replace(/ \(.*\)/, ''); $('#mx').value = 1; foodScale(); }
+function foodScale(){
+  const f = window._base; if(!f) return; const x = num($('#mx').value) || 1;
+  $('#mk').value = Math.round(f[1] * x); $('#mp').value = +(f[2] * x).toFixed(1); $('#mc').value = +(f[3] * x).toFixed(1); $('#mf').value = +(f[4] * x).toFixed(1);
+}
+async function saveMeal(e, slot){
+  e.preventDefault();
+  const row = {user_id: S.user.id, day: S.date, slot, name: $('#mn').value.trim(), kcal: Math.round(num($('#mk').value)),
+    protein: num($('#mp').value), carb: num($('#mc').value), fat: num($('#mf').value)};
+  const {error} = await sb.from('diyet_meals').insert(row);
+  if(error) return toast('Kaydedilemedi: ' + error.message);
+  S.streakDays.add(S.date); closeModal(); await loadDay(); render();
+}
+async function delMeal(id){
+  await sb.from('diyet_meals').delete().eq('id', id).eq('user_id', S.user.id);
+  await loadDay(); render();
+}
+
+/* ---------- AKTİVİTE ---------- */
+function barsSvg(days, goal){
+  const W = 320, H = 150, pd = 22, mx = Math.max(goal, ...days.map(x => x.v), 1) * 1.1, bw = (W - 2*pd) / days.length;
+  const Y = v => H - pd - v / mx * (H - 2*pd);
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${pd}" x2="${W-pd}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="var(--am)" stroke-dasharray="4 4"/>
+  ${days.map((x, i) => { const h = H - pd - Y(x.v); const dw = DOW[new Date(x.d + 'T12:00:00').getDay()];
+    return `<rect x="${pd + i*bw + 6}" y="${Y(x.v)}" width="${bw-12}" height="${Math.max(h,2)}" rx="5" fill="${x.v>=goal?'var(--ac)':'#86d4a3'}"/><text x="${pd + i*bw + bw/2}" y="${H-6}" text-anchor="middle" font-size="11" fill="var(--mut)">${dw}</text>`; }).join('')}</svg>`;
+}
+function vAct(){
+  const d = S.daily, p = S.profile;
+  const srcName = {health_connect:'Health Connect', apple_import:'Apple Sağlık dosyası', manual:'Elle giriş'}[d.source] || '—';
+  $('#app').innerHTML = dateNav() + `
+  <div class="card"><div class="g g3 c"><div><div class="big">${(d.steps||0).toLocaleString('tr-TR')}</div><div class="mut">adım</div></div><div><div class="big">${d.active_min||0}</div><div class="mut">aktif dk</div></div><div><div class="big">${d.burned_kcal||0}</div><div class="mut">kcal yakıldı</div></div></div>
+   <div class="mut c" style="margin-top:10px">Kaynak: ${srcName}</div></div>
+  <div class="card"><h3>Son 7 gün (adım)</h3>${barsSvg(S.week, p.step_goal)}</div>
+  <div class="card"><h3>Sağlık verisi bağla</h3>
+   <p class="mut">Android uygulamasında Health Connect üzerinden (Galaxy Watch, Google Fit, Samsung Health dahil) adım ve kalori otomatik gelir. Apple Sağlık için dışa aktarılan dosyayı yükleyebilirsin.</p>
+   <button class="btn" onclick="syncHealth(false)">🔄 Health Connect'ten senkronla</button>
+   <label style="margin-top:14px">Apple Sağlık dışa aktarımı (export.xml)</label>
+   <input type="file" id="axml" accept=".xml,text/xml" onchange="importApple(this.files[0])">
+   <p class="mut">iPhone: Sağlık → profil resmi → Tüm Sağlık Verilerini Dışa Aktar → zip'i Dosyalar'da aç → export.xml'i seç. Son 30 gün alınır.</p></div>
+  <div class="card"><h3>Elle gir</h3><form onsubmit="saveAct(event)"><div class="g g3">
+   <div><label>Adım</label><input id="as" type="number" inputmode="numeric" value="${d.steps||''}"></div>
+   <div><label>Aktif dk</label><input id="am" type="number" inputmode="numeric" value="${d.active_min||''}"></div>
+   <div><label>Yakılan kcal</label><input id="ak" type="number" inputmode="numeric" value="${d.burned_kcal||''}"></div></div>
+   <div style="margin-top:12px"><button class="btn o">Kaydet</button></div></form></div>`;
+}
+function saveAct(e){ e.preventDefault(); saveDaily({steps: parseInt($('#as').value)||0, active_min: parseInt($('#am').value)||0, burned_kcal: parseInt($('#ak').value)||0, source:'manual'}); toast('Kaydedildi'); }
+async function syncHealth(silent){
+  if(!isNative() || !window.HealthBridge){ if(!silent) toast('Otomatik senkron Android uygulamasında (APK) çalışır. Şimdilik elle gir veya Apple dosyası yükle.'); return; }
+  try{
+    const days = await window.HealthBridge.days(7), ds = Object.keys(days);
+    if(!ds.length){ if(!silent) toast('Health Connect\'te adım verisi bulunamadı'); return; }
+    const old = await sb.from('diyet_daily').select('*').eq('user_id', S.user.id).in('day', ds);
+    const om = {}; (old.data || []).forEach(r => om[r.day] = r);
+    const rows = ds.map(d => ({user_id:S.user.id, day:d, water_ml:om[d]?.water_ml||0, active_min:om[d]?.active_min||0, tasks:om[d]?.tasks||{},
+      steps:days[d].steps, burned_kcal:days[d].kcal, source:'health_connect'}));
+    const {error} = await sb.from('diyet_daily').upsert(rows);
+    if(error) throw error;
+    await loadDay(); await loadWeek(); render();
+    if(!silent) toast('Senkronlandı ✅');
+  }catch(err){ if(!silent) toast('Senkron başarısız: ' + (err.message || err)); }
+}
+async function importApple(file){
+  if(!file) return;
+  toast('Dosya okunuyor, bekle...');
+  const since = addDays(today(), -30);
+  const re = /<Record type="HKQuantityTypeIdentifier(StepCount|ActiveEnergyBurned)" sourceName="([^"]*)"[^>]*?startDate="(\d{4}-\d{2}-\d{2})[^"]*"[^>]*?value="([\d.]+)"/g;
+  const acc = {};
+  const eat = txt => { let m; re.lastIndex = 0; while((m = re.exec(txt))){ if(m[3] < since) continue; const k = m[1] + '|' + m[3] + '|' + m[2]; acc[k] = (acc[k] || 0) + parseFloat(m[4]); } };
+  try{
+    const rd = file.stream().getReader(), dec = new TextDecoder(); let buf = '';
+    for(;;){
+      const {done, value} = await rd.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      const i = buf.lastIndexOf('<Record');
+      if(i > 0){ eat(buf.slice(0, i)); buf = buf.slice(i); }
+    }
+    eat(buf);
+    const days = {};
+    Object.keys(acc).forEach(k => { const [t, d] = k.split('|'); days[d] = days[d] || {StepCount:0, ActiveEnergyBurned:0}; days[d][t] = Math.max(days[d][t], acc[k]); });
+    const ds = Object.keys(days);
+    if(!ds.length) return toast('Son 30 günde adım verisi bulunamadı');
+    const old = await sb.from('diyet_daily').select('*').eq('user_id', S.user.id).in('day', ds);
+    const om = {}; (old.data || []).forEach(r => om[r.day] = r);
+    const rows = ds.map(d => ({user_id: S.user.id, day: d, water_ml: om[d]?.water_ml||0, active_min: om[d]?.active_min||0, tasks: om[d]?.tasks||{},
+      steps: Math.round(days[d].StepCount), burned_kcal: Math.round(days[d].ActiveEnergyBurned), source:'apple_import'}));
+    const {error} = await sb.from('diyet_daily').upsert(rows);
+    if(error) return toast('Hata: ' + error.message);
+    toast(ds.length + ' günün verisi alındı ✅'); await loadDay(); await loadWeek(); render();
+  }catch(err){ toast('Dosya okunamadı: ' + (err.message || err)); }
+}
+
+/* ---------- HEDEF ---------- */
+function lineSvg(pts, goal){
+  if(!pts.length) return '<p class="mut">Henüz kayıt yok</p>';
+  const W = 320, H = 160, pd = 26, ys = pts.map(a => a.kg).concat([goal]);
+  const mn = Math.min(...ys) - 1, mx = Math.max(...ys) + 1;
+  const X = i => pts.length === 1 ? W / 2 : pd + i * (W - 2*pd) / (pts.length - 1);
+  const Y = v => H - pd - (v - mn) / (mx - mn) * (H - 2*pd);
+  const path = pts.map((a, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(a.kg).toFixed(1)).join(' ');
+  const last = pts[pts.length - 1];
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${pd}" x2="${W-pd}" y1="${Y(goal)}" y2="${Y(goal)}" stroke="var(--am)" stroke-dasharray="4 4"/><text x="${W-pd}" y="${Y(goal)-5}" text-anchor="end" font-size="11" fill="var(--am)">Hedef ${goal}</text>
+  <path d="${path}" fill="none" stroke="var(--ac)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  ${pts.map((a, i) => `<circle cx="${X(i)}" cy="${Y(a.kg)}" r="3.5" fill="var(--ac)"/>`).join('')}
+  <text x="${X(pts.length-1)}" y="${Y(last.kg)-9}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--tx)">${last.kg}</text>
+  <text x="${pd}" y="${H-6}" font-size="11" fill="var(--mut)">${pts[0].day.slice(5).replace('-','/')}</text><text x="${W-pd}" y="${H-6}" text-anchor="end" font-size="11" fill="var(--mut)">${last.day.slice(5).replace('-','/')}</text></svg>`;
+}
+function vGoal(){
+  const p = S.profile, w = curKg(), start = +p.start_kg, goal = +p.goal_kg, total = Math.abs(start - goal) || 1;
+  const prog = Math.max(0, Math.min(100, Math.abs(start - w) / total * 100 * ((start - w) * (start - goal) >= 0 ? 1 : 0)));
+  const bmi = w / Math.pow(p.height_cm / 100, 2), rem = Math.abs(w - goal);
+  const weeks = rem / (p.pace || 0.5), eta = new Date(); eta.setDate(eta.getDate() + Math.ceil(weeks * 7));
+  const c = calc(p, w);
+  $('#app').innerHTML = `<h2 style="margin-bottom:12px">Hedefim</h2>
+  <div class="card"><div class="row sp"><div><div class="mut">Şu an</div><div class="big">${w} kg</div></div><div style="text-align:right"><div class="mut">Hedef</div><div class="big">${goal} kg</div></div></div>
+   <div class="bar" style="height:12px"><i style="width:${prog}%"></i></div><div class="mut c" style="margin-top:8px">%${Math.round(prog)} tamamlandı · ${rem.toFixed(1).replace('.',',')} kg kaldı</div>
+   ${rem > 0.2 ? `<div class="mut c">Tahmini bitiş: <b style="color:var(--tx)">${eta.toLocaleDateString('tr-TR',{day:'numeric',month:'long',year:'numeric'})}</b></div>` : '<div class="c" style="margin-top:8px">🎉 Hedefe ulaştın!</div>'}</div>
+  <div class="card"><h3>Kilo grafiği</h3>${lineSvg(S.weights.slice(-30), goal)}
+   <form class="row" style="margin-top:12px" onsubmit="logWeight(event)"><input id="lw" type="number" step="0.1" inputmode="decimal" placeholder="Bugünkü kilo (kg)" required><button class="btn s">Kaydet</button></form></div>
+  <div class="card g g2 c"><div><div class="mut">VKİ</div><div class="big">${bmi.toFixed(1).replace('.',',')}</div></div><div><div class="mut">Günlük hedef</div><div class="big">${p.kcal_goal}</div><div class="mut">kcal</div></div>
+   <div><div class="mut">Bazal (BMR)</div><div class="big">${c.bmr}</div></div><div><div class="mut">Harcama (TDEE)</div><div class="big">${c.tdee}</div></div></div>
+  <button class="btn o" onclick="S.editProfile=true;render()">Hedefleri düzenle</button>`;
+}
+async function logWeight(e){
+  e.preventDefault(); const kg = num($('#lw').value);
+  if(kg < 30 || kg > 300) return toast('Kiloyu kontrol et');
+  const {error} = await sb.from('diyet_weights').upsert({user_id: S.user.id, day: today(), kg});
+  if(error) return toast('Hata: ' + error.message);
+  await loadMeta(); render(); toast('Kilo kaydedildi');
+}
+
+/* ---------- PROFİL ---------- */
+function vMe(){
+  $('#app').innerHTML = `<h2 style="margin-bottom:12px">Profil</h2>
+  <div class="card"><div class="mut">Hesap</div><div><b>${esc(S.user.email)}</b></div><div class="mut" style="margin-top:6px">E-posta doğrulandı ✅</div></div>
+  <div class="card"><button class="btn o" onclick="S.editProfile=true;render()">Hedefleri ve bilgileri düzenle</button></div>
+  <div class="card"><button class="btn d" onclick="logout()">Çıkış yap</button></div>
+  <p class="mut c">Besin değerleri yaklaşıktır. Bu uygulama tıbbi tavsiye yerine geçmez.</p>
+  <p class="mut c">Powered by Kaisa4Best</p>`;
+}
+
+/* ---------- AI: fotoğraf + koç ---------- */
+async function aiCall(payload){
+  const {data} = await sb.auth.getSession();
+  if(!data.session) throw new Error('Oturum süresi doldu, tekrar giriş yap');
+  const r = await fetch(SUPABASE_URL + '/functions/v1/super-function', {method:'POST', signal: AbortSignal.timeout(65000),
+    headers:{'Content-Type':'application/json','Authorization':'Bearer ' + data.session.access_token,'apikey':SUPABASE_KEY},
+    body: JSON.stringify(payload)});
+  let j = {}; try{ j = await r.json(); }catch(e){}
+  if(r.status === 429) throw new Error('Bugünkü AI hakkın doldu, yarın yenilenir.');
+  if(r.status === 401) throw new Error('Oturum süresi doldu, tekrar giriş yap');
+  if(!r.ok) throw new Error('AI yanıt vermedi' + (j.detail ? ' (' + j.detail + ')' : '') + '. Biraz sonra tekrar dene.');
+  return j;
+}
+function resizeImg(file, max){
+  max = max || 1024;
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      res(c.toDataURL('image/jpeg', 0.8).split(',')[1]);
+    };
+    img.onerror = () => rej(new Error('Fotoğraf okunamadı'));
+    img.src = u;
+  });
+}
+async function photoMeal(file, slot){
+  if(!file) return;
+  openModal('<div class="c" style="padding:30px 0"><div class="big">🔍</div><p>Yemeğin analiz ediliyor...</p></div>');
+  try{
+    const b64 = await resizeImg(file);
+    const r = await aiCall({action:'photo', image:b64});
+    if(!(r.foods || []).length){ closeModal(); return toast('Fotoğrafta yiyecek bulamadım, daha net çekmeyi dene'); }
+    window._ph = {slot, foods:r.foods, left:r.left};
+    renderPhoto();
+  }catch(e){ closeModal(); toast(e.message || 'Hata'); }
+}
+function renderPhoto(){
+  const f = window._ph.foods;
+  openModal(`<h3>Tahmini sonuç</h3><p class="mut">Yapay zekâ tahminidir, değerler yaklaşıktır. Gerekirse kaloriyi düzelt.</p>
+  ${f.map((x, i) => `<div class="item"><label style="margin:0;display:flex;gap:10px;align-items:center;flex:1;color:var(--tx);font-size:15px"><input type="checkbox" style="width:auto" id="pc${i}" checked><span>${esc(x.name)}<div class="mut">~${x.grams} g · P${x.protein} K${x.carb} Y${x.fat}</div></span></label><input id="pk${i}" type="number" inputmode="numeric" value="${x.kcal}" style="width:84px"></div>`).join('')}
+  <button class="btn" style="margin-top:14px" onclick="savePhoto()">Seçilenleri ekle</button><p class="mut c">Bugün kalan fotoğraf hakkı: ${window._ph.left}</p>`);
+}
+async function savePhoto(){
+  const {slot, foods} = window._ph, rows = [];
+  foods.forEach((x, i) => {
+    if(!$('#pc' + i).checked) return;
+    const k = Math.round(num($('#pk' + i).value)), r = x.kcal > 0 ? k / x.kcal : 1;
+    rows.push({user_id:S.user.id, day:S.date, slot, name:x.name, kcal:k, protein:+(x.protein*r).toFixed(1), carb:+(x.carb*r).toFixed(1), fat:+(x.fat*r).toFixed(1)});
+  });
+  if(!rows.length) return closeModal();
+  const {error} = await sb.from('diyet_meals').insert(rows);
+  if(error) return toast('Kaydedilemedi: ' + error.message);
+  S.streakDays.add(S.date); closeModal(); await loadDay(); render(); toast(rows.length + ' yiyecek eklendi');
+}
+
+try{ S.chat = JSON.parse(localStorage.getItem('diyet_chat') || '[]'); }catch(e){ S.chat = []; }
+const fmt = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+function vCoach(){
+  const hint = `<div class="card mut">Örnek sorular:<br>• Akşam için 400 kcal altı ne yiyebilirim?<br>• Evde karın antrenmanı öner<br>• Protein ihtiyacım ne kadar?<br><br>Sadece spor, diyet ve beslenme konularını yanıtlarım. Tıbbi tavsiye vermem.</div>`;
+  $('#app').innerHTML = `<h2 style="margin-bottom:12px">Koç 🤖</h2><div id="chat">${S.chat.length ? S.chat.map(m => `<div class="bub ${m.role === 'user' ? 'me' : 'ai'}">${fmt(m.text)}</div>`).join('') : hint}</div>
+  <form class="cbar row" onsubmit="sendChat(event)"><input id="cq" placeholder="Bir şey sor..." autocomplete="off" maxlength="500"><button class="btn s">Gönder</button></form>`;
+  window.scrollTo(0, document.body.scrollHeight);
+}
+async function sendChat(e){
+  e.preventDefault();
+  const inp = $('#cq'), t = inp.value.trim(); if(!t) return;
+  S.chat.push({role:'user', text:t}); S.chat = S.chat.slice(-30); vCoach();
+  const box = $('#chat'); box.insertAdjacentHTML('beforeend', '<div class="bub ai mut" id="typing">Yazıyor...</div>'); window.scrollTo(0, document.body.scrollHeight);
+  const s = sums(), ctx = {sex:S.profile.sex, weight:curKg(), goal:+S.profile.goal_kg, kcal_goal:S.profile.kcal_goal, eaten:s.k, steps:S.daily.steps || 0};
+  try{
+    const r = await aiCall({action:'chat', ctx, messages: S.chat.slice(-10).map(m => ({role:m.role, text:m.text}))});
+    S.chat.push({role:'model', text:r.reply || '...'});
+  }catch(err){ S.chat.push({role:'model', text:'⚠️ ' + (err.message || 'Hata')}); }
+  S.chat = S.chat.slice(-30);
+  try{ localStorage.setItem('diyet_chat', JSON.stringify(S.chat)); }catch(e){}
+  if(S.tab === 'coach') vCoach();
+}
+
+boot();
+</script>
+</body>
+</html>
