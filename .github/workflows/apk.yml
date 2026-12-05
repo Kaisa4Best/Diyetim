@@ -48,4 +48,55 @@ jobs:
           echo "Capacitor major: $MAJOR"
           npm i "@capacitor/core@^$MAJOR" "@capacitor/cli@^$MAJOR" "@capacitor/android@^$MAJOR"
           npx cap init "Diyetim" "com.kaisa4best.diyetim" --web-dir www
-          node -e "const f='capacitor.config.json',c=require('./'+f);c.server={url:'https://kaisa4best.github
+          cat > capacitor.config.json <<'EOF'
+          {"appId":"com.kaisa4best.diyetim","appName":"Diyetim","webDir":"www","server":{"url":"https://kaisa4best.github.io/Diyetim/","androidScheme":"https"}}
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Izinler (kamera)
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#' $M
+          cat $M
+
+      - name: Ikon ve acilis ekrani
+        continue-on-error: true
+        run: |
+          npm i --no-save sharp
+          cat > make-assets.js <<'EOF'
+          const sharp = require('sharp'), fs = require('fs'), path = require('path');
+          const mark = `<path d="M60 32 A30 30 0 1 1 33 74" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/><circle cx="60" cy="62" r="30" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="8"/><path d="M60 76 C46 70 44 53 62 44 C64 58 73 64 60 76 Z" fill="#fff"/><path d="M60 29 C62 22 69 18 76 19 C75 26 69 31 60 29 Z" fill="#fff"/>`;
+          const defs = `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22c55e"/><stop offset="1" stop-color="#0d7a36"/></linearGradient></defs>`;
+          const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 120 120">${defs}<rect width="120" height="120" fill="url(#g)"/>${mark}</svg>`;
+          const splash = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">${defs}<rect width="1080" height="1920" fill="url(#g)"/><g transform="translate(252,600) scale(4.8)"><rect x="6" y="6" width="108" height="108" rx="30" fill="#fff"/><g transform="translate(0,0)">${mark.replace(/#fff/g, '#16a34a')}</g></g><text x="540" y="1290" text-anchor="middle" font-size="88" font-weight="700" font-family="DejaVu Sans, Arial, sans-serif" fill="#fff">Diyetim</text><text x="540" y="1780" text-anchor="middle" font-size="40" font-family="DejaVu Sans, Arial, sans-serif" fill="#fff" fill-opacity="0.9">Powered by Kaisa4Best</text></svg>`;
+          const res = 'android/app/src/main/res';
+          const sizes = {mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192};
+          (async () => {
+            for (const [d, s] of Object.entries(sizes)) {
+              const dir = path.join(res, 'mipmap-' + d);
+              fs.mkdirSync(dir, {recursive: true});
+              const sq = await sharp(Buffer.from(icon)).resize(s, s).png().toBuffer();
+              fs.writeFileSync(path.join(dir, 'ic_launcher.png'), sq);
+              const mask = Buffer.from(`<svg width="${s}" height="${s}"><circle cx="${s/2}" cy="${s/2}" r="${s/2}"/></svg>`);
+              fs.writeFileSync(path.join(dir, 'ic_launcher_round.png'), await sharp(sq).composite([{input: mask, blend: 'dest-in'}]).png().toBuffer());
+            }
+            fs.rmSync(path.join(res, 'mipmap-anydpi-v26'), {recursive: true, force: true});
+            const sp = await sharp(Buffer.from(splash)).png().toBuffer();
+            const found = require('child_process').execSync(`find ${res} -name "splash.png"`).toString().trim().split('\n').filter(Boolean);
+            found.forEach(f => fs.writeFileSync(f, sp));
+            console.log('assets ok, splash files:', found.length);
+          })();
+          EOF
+          node make-assets.js
+
+      - name: APK derle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diyetim-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
