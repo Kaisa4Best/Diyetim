@@ -151,9 +151,10 @@ const redirectUrl = () => isNative() ? WEB_URL : location.origin + location.path
 
 /* Android APK: Health Connect köprüsü (@capgo/capacitor-health) */
 if(isNative()){
-  const H = window.Capacitor.registerPlugin('Health');
+  const H = window.Capacitor.registerPlugin ? window.Capacitor.registerPlugin('Health') : (window.Capacitor.Plugins || {}).Health;
   window.HealthBridge = {
     async days(n){
+      if(!H) throw new Error('Health Connect eklentisi bulunamadı');
       const av = await H.isAvailable();
       if(!av.available) throw new Error('Health Connect bu telefonda yok. Play Store\'dan "Health Connect" uygulamasını kur.');
       const st = await H.requestAuthorization({read:['steps','calories']});
