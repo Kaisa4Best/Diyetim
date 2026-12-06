@@ -25,25 +25,6 @@ jobs:
         run: |
           mkdir www
           cp index.html www/index.html
-          cat > www/privacypolicy.html <<'EOF'
-          <!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gizlilik Politikası - Diyetim</title>
-          <style>body{font:16px/1.5 sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#14231a}h1{font-size:22px}h2{font-size:17px;margin-top:22px}</style></head><body>
-          <h1>Diyetim Gizlilik Politikası</h1>
-          <h2>Hangi verileri alıyoruz?</h2>
-          <p>E-posta adresin (veya Google ile giriş yaparsan Google hesabındaki e-posta ve ad), profil bilgilerin (cinsiyet, doğum yılı, boy, kilo, hedef, isteğe bağlı profil fotoğrafı), yemek, su, kilo, ölçü ve antrenman kayıtların ve izin verirsen Health Connect üzerinden adım ve yakılan kalori verin.</p>
-          <h2>Neden kullanıyoruz?</h2>
-          <p>Yalnızca kalori hedefini hesaplamak, günlük ve haftalık ilerlemeni göstermek ve hedef takibi yapmak için. Verilerin reklam için kullanılmaz ve satılmaz.</p>
-          <h2>Yapay zekâ</h2>
-          <p>Yemek fotoğrafı, yiyecek adı, koç sorusu, haftalık özet veya menü isteği gönderdiğinde ilgili içerik, yanıt üretmek için Google Gemini servisine iletilir. Fotoğraflar uygulamamızda saklanmaz.</p>
-          <h2>Bildirimler</h2>
-          <p>Öğün ve su hatırlatmaları yalnızca telefonunda yerel olarak oluşturulur. Bildirim iznini istediğin zaman kapatabilirsin.</p>
-          <h2>Saklama ve silme</h2>
-          <p>Verilerin Supabase altyapısında hesabına özel olarak saklanır. Uygulamada Profil bölümünden hesabını ve tüm verilerini istediğin zaman kalıcı olarak silebilirsin.</p>
-          <h2>Sağlık verisi</h2>
-          <p>Health Connect verisine yalnızca senin verdiğin izinle erişilir ve yalnızca adım ve aktif kalori okunur. İzni Health Connect ayarlarından kaldırabilirsin.</p>
-          <p>Bu uygulama tıbbi tavsiye vermez.</p>
-          </body></html>
-          EOF
           npm init -y
           npm i @capgo/capacitor-health
           MAJOR=$(node -p "(require('./node_modules/@capgo/capacitor-health/package.json').peerDependencies||{})['@capacitor/core']||'^8'" | grep -o '[0-9]\+' | head -1)
@@ -68,7 +49,9 @@ jobs:
           add += '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n';
           m = m.replace('</manifest>', add + '</manifest>');
           const filter = '        <intent-filter>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.DEFAULT" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="com.kaisa4best.diyetim" android:host="auth" />\n        </intent-filter>\n';
-          m = m.replace('</activity>', filter + '        </activity>');
+          m = m.replace('</activity>', filter + '        <intent-filter>\n            <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />\n        </intent-filter>\n        </activity>');
+          const alias = '    <activity-alias android:name="ViewPermissionUsageActivity" android:exported="true" android:targetActivity=".MainActivity" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">\n        <intent-filter>\n            <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />\n            <category android:name="android.intent.category.HEALTH_PERMISSIONS" />\n        </intent-filter>\n    </activity-alias>\n';
+          m = m.replace('</application>', alias + '    </application>');
           fs.writeFileSync(f, m);
           EOF
           node fix-manifest.js
@@ -104,13 +87,49 @@ jobs:
           EOF
           node make-assets.js
 
-      - name: APK derle
+      - name: Imza ve surum ayari
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          RUN: ${{ github.run_number }}
+        run: |
+          cat > sign.js <<'EOF'
+          const fs = require('fs');
+          const f = 'android/app/build.gradle';
+          let g = fs.readFileSync(f, 'utf8');
+          g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.RUN).replace(/versionName\s+"[^"]*"/, 'versionName "1.0.' + process.env.RUN + '"');
+          if (process.env.KS_B64) {
+            g += '\nandroid {\n    signingConfigs {\n        release {\n            storeFile file("release.jks")\n            storePassword System.getenv("KS_PASS")\n            keyAlias System.getenv("KS_ALIAS")\n            keyPassword System.getenv("KS_PASS")\n        }\n    }\n    buildTypes {\n        release {\n            signingConfig signingConfigs.release\n        }\n    }\n}\n';
+            fs.writeFileSync('android/app/release.jks', Buffer.from(process.env.KS_B64, 'base64'));
+          }
+          fs.writeFileSync(f, g);
+          EOF
+          node sign.js
+          grep -n "versionCode\|versionName\|targetSdk\|compileSdk" android/app/build.gradle android/variables.gradle || true
+
+      - name: Derle
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          if [ -n "$KS_B64" ]; then
+            ./gradlew bundleRelease assembleRelease --no-daemon
+          else
+            echo "KEYSTORE_B64 yok: sadece debug APK derleniyor"
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Health Connect izinleri (bilgi)
+        continue-on-error: true
+        run: grep -rho 'android.permission[.a-z]*health[A-Za-z_.]*' android/app/build/intermediates/merged_manifests 2>/dev/null | sort -u || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Diyetim-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Diyetim-Android
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: ignore
