@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Diyetim - Hesap Silme / Delete Account</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>body{font:16px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;max-width:480px;margin:0 auto;padding:20px;color:#14231a;background:#f4faf6}h1{font-size:22px}input{width:100%;padding:12px;margin:6px 0 12px;border:1px solid #bcd;border-radius:12px;font:inherit}button{width:100%;padding:13px;border:0;border-radius:14px;font:600 16px inherit;background:#16a34a;color:#fff;margin-top:6px}button.g{background:#fff;color:#14231a;border:1px solid #bcd}button.r{background:#d63b40}.m{color:#5d7066;font-size:14px}.e{color:#d63b40}</style></head><body>
+<h1>Diyetim · Hesabı sil / Delete account</h1>
+<p class="m">Giriş yap, ardından hesabını ve tüm verilerini kalıcı olarak sil. Bu işlem geri alınamaz.<br>Sign in, then permanently delete your account and all data. This cannot be undone.</p>
+<div id="v1">
+ <form onsubmit="login(event)"><input id="em" type="email" placeholder="E-posta / Email" required><input id="pw" type="password" placeholder="Şifre / Password" required><button>Giriş / Sign in</button></form>
+ <button class="g" onclick="google()">Google ile giriş / Sign in with Google</button>
+</div>
+<div id="v2" hidden><p>Giriş yapıldı / Signed in: <b id="who"></b></p><p class="m">Onaylamak için <b>SIL</b> yaz / Type <b>SIL</b> to confirm</p><input id="cf" autocomplete="off"><button class="r" onclick="del()">Kalıcı olarak sil / Delete permanently</button></div>
+<p id="msg" class="e"></p>
+<p class="m"><a href="privacy.html">Gizlilik politikası / Privacy policy</a></p>
+<script>
+const URL_='https://tbidigupcvkvzxygbzex.supabase.co', KEY='sb_publishable_Z_vNX-F_g1NDCBSON3MaTg_XPx7n8Am';
+const sb=supabase.createClient(URL_,KEY), $=s=>document.querySelector(s);
+function show(u){ if(u){ $('#v1').hidden=true; $('#v2').hidden=false; $('#who').textContent=u.email; } }
+sb.auth.getSession().then(r=>show(r.data.session&&r.data.session.user));
+sb.auth.onAuthStateChange((e,s)=>show(s&&s.user));
+async function login(e){ e.preventDefault(); const r=await sb.auth.signInWithPassword({email:$('#em').value.trim(),password:$('#pw').value}); if(r.error) $('#msg').textContent=r.error.message; }
+async function google(){ const r=await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname}}); if(r.error) $('#msg').textContent=r.error.message; }
+async function del(){
+  if($('#cf').value.trim().toUpperCase()!=='SIL') return $('#msg').textContent='SIL yaz / Type SIL';
+  const {data}=await sb.auth.getSession(); if(!data.session) return $('#msg').textContent='Oturum yok / Not signed in';
+  const r=await fetch(URL_+'/functions/v1/super-function',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+data.session.access_token,'apikey':KEY},body:JSON.stringify({action:'delete',confirm:'SIL'})});
+  if(!r.ok) return $('#msg').textContent='Silinemedi / Could not delete';
+  try{ await sb.auth.signOut(); }catch(e){}
+  document.body.innerHTML='<h1>✓ Hesabın silindi / Account deleted</h1>';
+}
+</script></body></html>
