@@ -30,13 +30,15 @@ jobs:
           <style>body{font:16px/1.5 sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#14231a}h1{font-size:22px}h2{font-size:17px;margin-top:22px}</style></head><body>
           <h1>Diyetim Gizlilik Politikası</h1>
           <h2>Hangi verileri alıyoruz?</h2>
-          <p>E-posta adresin, profil bilgilerin (cinsiyet, doğum yılı, boy, kilo, hedef), yemek kayıtların, su ve kilo kayıtların ve izin verirsen Health Connect üzerinden adım ve yakılan kalori verin.</p>
+          <p>E-posta adresin (veya Google ile giriş yaparsan Google hesabındaki e-posta ve ad), profil bilgilerin (cinsiyet, doğum yılı, boy, kilo, hedef, isteğe bağlı profil fotoğrafı), yemek, su, kilo, ölçü ve antrenman kayıtların ve izin verirsen Health Connect üzerinden adım ve yakılan kalori verin.</p>
           <h2>Neden kullanıyoruz?</h2>
           <p>Yalnızca kalori hedefini hesaplamak, günlük ve haftalık ilerlemeni göstermek ve hedef takibi yapmak için. Verilerin reklam için kullanılmaz ve satılmaz.</p>
           <h2>Yapay zekâ</h2>
-          <p>Yemek fotoğrafı veya koç sorusu gönderdiğinde içerik, yanıt üretmek için Google Gemini servisine iletilir. Fotoğraflar uygulamamızda saklanmaz.</p>
+          <p>Yemek fotoğrafı, yiyecek adı, koç sorusu, haftalık özet veya menü isteği gönderdiğinde ilgili içerik, yanıt üretmek için Google Gemini servisine iletilir. Fotoğraflar uygulamamızda saklanmaz.</p>
+          <h2>Bildirimler</h2>
+          <p>Öğün ve su hatırlatmaları yalnızca telefonunda yerel olarak oluşturulur. Bildirim iznini istediğin zaman kapatabilirsin.</p>
           <h2>Saklama ve silme</h2>
-          <p>Verilerin Supabase altyapısında hesabına özel olarak saklanır. Hesabını ve tüm verilerini istediğin zaman silebilirsin.</p>
+          <p>Verilerin Supabase altyapısında hesabına özel olarak saklanır. Uygulamada Profil bölümünden hesabını ve tüm verilerini istediğin zaman kalıcı olarak silebilirsin.</p>
           <h2>Sağlık verisi</h2>
           <p>Health Connect verisine yalnızca senin verdiğin izinle erişilir ve yalnızca adım ve aktif kalori okunur. İzni Health Connect ayarlarından kaldırabilirsin.</p>
           <p>Bu uygulama tıbbi tavsiye vermez.</p>
@@ -46,7 +48,7 @@ jobs:
           npm i @capgo/capacitor-health
           MAJOR=$(node -p "(require('./node_modules/@capgo/capacitor-health/package.json').peerDependencies||{})['@capacitor/core']||'^8'" | grep -o '[0-9]\+' | head -1)
           echo "Capacitor major: $MAJOR"
-          npm i "@capacitor/core@^$MAJOR" "@capacitor/cli@^$MAJOR" "@capacitor/android@^$MAJOR"
+          npm i "@capacitor/core@^$MAJOR" "@capacitor/cli@^$MAJOR" "@capacitor/android@^$MAJOR" "@capacitor/local-notifications@^$MAJOR" "@capacitor/browser@^$MAJOR" "@capacitor/app@^$MAJOR"
           npx cap init "Diyetim" "com.kaisa4best.diyetim" --web-dir www
           cat > capacitor.config.json <<'EOF'
           {"appId":"com.kaisa4best.diyetim","appName":"Diyetim","webDir":"www","server":{"url":"https://kaisa4best.github.io/Diyetim/","androidScheme":"https"}}
@@ -54,11 +56,23 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Izinler (kamera)
+      - name: Izinler ve geri donus baglantisi
         run: |
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#' $M
-          cat $M
+          cat > fix-manifest.js <<'EOF'
+          const fs = require('fs');
+          const f = 'android/app/src/main/AndroidManifest.xml';
+          let m = fs.readFileSync(f, 'utf8');
+          const perms = ['android.permission.CAMERA', 'android.permission.POST_NOTIFICATIONS', 'android.permission.VIBRATE', 'android.permission.RECEIVE_BOOT_COMPLETED'];
+          let add = '';
+          perms.forEach(p => { if (!m.includes(p)) add += '    <uses-permission android:name="' + p + '" />\n'; });
+          add += '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n';
+          m = m.replace('</manifest>', add + '</manifest>');
+          const filter = '        <intent-filter>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.DEFAULT" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="com.kaisa4best.diyetim" android:host="auth" />\n        </intent-filter>\n';
+          m = m.replace('</activity>', filter + '        </activity>');
+          fs.writeFileSync(f, m);
+          EOF
+          node fix-manifest.js
+          cat android/app/src/main/AndroidManifest.xml
 
       - name: Ikon ve acilis ekrani
         continue-on-error: true
